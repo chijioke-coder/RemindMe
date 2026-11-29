@@ -573,43 +573,68 @@ async function refreshBalanceIfStale(seconds: number) {
   if (got && got.length) { try { await checkUpstreamBalance(); } catch { /* try again next time */ } }
 }
 
-// ---------- wallet funding (Paystack) ----------
+// ---------- wallet funding (Bizwave) ----------
+// A key starting with pk_test_ talks to the sandbox; a live key talks to the real Bizwave.
+function bizwave() {
+  const key = (Deno.env.get('BIZWAVE_API_KEY') ?? '').trim().replace(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '').replace(/\s+/g, '');
+  if (!key) return null;
+  const base = (Deno.env.get('BIZWAVE_BASE_URL') ?? (key.startsWith('pk_test_') ? 'https://sandbox.bizwave.co/api/v1' : 'https://api.bizwave.co/api/v1')).replace(/\/+$/, '');
+  return { key, base };
+}
+
 async function topupInit(profile: any, body: any) {
-  const secret = Deno.env.get('PAYSTACK_SECRET_KEY');
-  if (!secret) return fail('payments_not_configured', 'Online payments are not set up yet.');
-  const amount = Math.round(Number(body.amount_naira) * 100);
-  if (!(amount >= 50000) || amount > 500000000) return fail('bad_amount', 'Enter an amount from ₦500 to ₦5,000,000.');
-  const reference = `pabs_${crypto.randomUUID().replaceAll('-', '')}`;
-  const site = Deno.env.get('SITE_URL') ?? '';
-  const res = await fetch('https://api.paystack.co/transaction/initialize', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: profile.email, amount, reference, currency: 'NGN', callback_url: `${site}/wallet`,
-      ...(body.channel === 'bank_transfer' ? { channels: ['bank_transfer'] } : {}),
-    }),
-  });
-  const out = await res.json();
-  if (!out.status) return fail('payment_error', 'Could not start the payment.');
-  await admin.from('topups').insert({ reference, user_id: profile.id, amount_kobo: amount });
-  return json({ ok: true, url: out.data.authorization_url, reference });
+  const bw = bizwave();
+  if (!bw) return fail('payments_not_configured', 'Online payments are not set up yet.');
+  const naira = Math.round(Number(body.amount_naira));
+  if (!(naira >= 500) || naira > 5000000) return fail('bad_amount', 'Enter an amount from ₦500 to ₦5,000,000.');
+  const site = (Deno.env.get('SITE_URL') ?? '').replace(/\/+$/, '');
+  const parts = String(profile.full_name ?? '').trim().split(/\s+/).filter(Boolean);
+  const firstname = parts[0] || String(profile.email).split('@')[0] || 'Customer';
+  const lastname = parts.slice(1).join(' ') || firstname;
+  let out: any;
+  try {
+    const res = await fetch(`${bw.base}/create-checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bw.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        firstname, lastname, email: profile.email, phone: Deno.env.get('BIZWAVE_DEFAULT_PHONE') || '08000000000',
+        amount: naira, callback_url: `${site}/wallet`, metadata: { user_id: profile.id },
+      }),
+    });
+    out = await res.json().catch(() => ({}));
+    if (!res.ok || !out?.status || !out?.data?.reference || !out?.data?.url) {
+      console.error('bizwave create-checkout', res.status, JSON.stringify(out).slice(0, 300));
+      return fail('payment_error', 'Could not start the payment.');
+    }
+  } catch (e) {
+    console.error('bizwave create-checkout', errText(e));
+    return fail('payment_error', 'Could not start the payment.');
+  }
+  const reference = String(out.data.reference);
+  const { error } = await admin.from('topups').insert({ reference, user_id: profile.id, amount_kobo: naira * 100 });
+  if (error) return fail('payment_error', 'Could not start the payment.');
+  return json({ ok: true, url: out.data.url, reference });
 }
 
 async function topupVerify(profile: any, body: any) {
-  const secret = Deno.env.get('PAYSTACK_SECRET_KEY');
-  if (!secret) return fail('payments_not_configured');
+  const bw = bizwave();
+  if (!bw) return fail('payments_not_configured');
   const reference = String(body.reference ?? '');
+  if (!/^[A-Za-z0-9_-]{4,80}$/.test(reference)) return fail('not_found');
   const { data: t } = await admin.from('topups').select('*').eq('reference', reference).single();
   if (!t || t.user_id !== profile.id) return fail('not_found');
   if (t.status === 'success') return json({ ok: true, credited: false });
-  const res = await fetch(`https://api.paystack.co/transaction/verify/${reference}`, {
-    headers: { Authorization: `Bearer ${secret}` },
-  });
-  const out = await res.json();
-  if (out.status && out.data?.status === 'success') {
-    const { error } = await admin.rpc('credit_topup', { p_reference: reference, p_amount: out.data.amount });
-    if (error) return fail('credit_failed', error.message);
-    return json({ ok: true, credited: true });
+  try {
+    const res = await fetch(`${bw.base}/checkout/${encodeURIComponent(reference)}`, { headers: { Authorization: `Bearer ${bw.key}` } });
+    const out = await res.json().catch(() => ({}));
+    // only trust "paid: true" from Bizwave itself, and never less than what we asked for
+    if (res.ok && out?.status && out.data?.paid === true && Math.round(Number(out.data.amount) * 100) >= t.amount_kobo) {
+      const { error } = await admin.rpc('credit_topup', { p_reference: reference, p_amount: t.amount_kobo });
+      if (error) return fail('credit_failed', error.message);
+      return json({ ok: true, credited: true });
+    }
+  } catch (e) {
+    console.error('bizwave verify', errText(e));
   }
   return json({ ok: true, credited: false, pending: true });
 }
@@ -638,7 +663,7 @@ async function buyNumber(profile: any, body: any) {
   const { data: settings } = await admin.from('app_settings').select('*').eq('id', 1).single();
   if (settings?.purchases_paused) return fail('paused', settings.pause_reason || 'Purchases are temporarily unavailable.');
   if (!settings?.sms_show) return fail('unavailable', 'Virtual numbers are not available right now.');
-  if (!isHeroSlug(country) || !Deno.env.get('HEROSMS_API_KEY')) return fail('unavailable', 'This number is not available right now. Please pick another.');
+  if (!isHeroSlug(country) || !heroKey()) return fail('unavailable', 'This number is not available right now. Please pick another.');
 
   const { data, error } = await admin.rpc('create_sms_order', { p_user: profile.id, p_country: country, p_service: service, p_key: key });
   if (error) {
@@ -672,7 +697,7 @@ async function smsStateResponse(orderId: string, extra: Record<string, unknown> 
   const { data: o } = await admin.from('orders').select('*').eq('id', orderId).single();
   const out: Record<string, unknown> = {
     ok: true, status: o?.status === 'needs_review' ? 'processing' : o?.status, phone: o?.sms_phone ?? null, expires: o?.sms_expires ?? null,
-    now: Date.now(),
+    started: o?.created_at ?? null, now: Date.now(),
     // after the first code the number keeps listening a little while for a second SMS
     listening: o?.status === 'completed' && o?.hero_finished === false,
     ...extra,
@@ -688,9 +713,9 @@ async function smsStateResponse(orderId: string, extra: Record<string, unknown> 
 // Offers live in sms_countries / sms_services / sms_offers. A country slug is "hero_<HeroSMS country id>".
 const HERO_BASE = 'https://hero-sms.com/api/v1';
 const HERO_LEGACY = 'https://hero-sms.com/stubs/handler_api.php';
+const SMS_CANCEL_AFTER_MS = 2 * 60 * 1000; // customers may cancel a number with no code only after this long
 const HERO_PREFIX = 'hero_';
 const HERO_EXTRA_WINDOW_MS = 3 * 60 * 1000; // keep listening for a second SMS this long after the first one
-const HERO_SELL_MARGIN = 1.15; // never pay HeroSMS more than 15% above the listed price
 const isHeroSlug = (s: string) => s.startsWith(HERO_PREFIX);
 
 // HeroSMS short codes with a friendlier slug
@@ -702,9 +727,16 @@ const HERO_SERVICE_REV: Record<string, string> = Object.fromEntries(Object.entri
 const heroServiceSlug = (code: string) => HERO_SERVICE_MAP[code] ?? `${HERO_PREFIX}${code}`;
 const heroServiceCode = (slug: string) => HERO_SERVICE_REV[slug] ?? (isHeroSlug(slug) ? slug.slice(HERO_PREFIX.length) : slug);
 
+/** The HeroSMS key from the secret, cleaned: pasted keys often carry spaces, a new line, quotes or the words "ApiKey". */
+function heroKey(): string {
+  let k = (Deno.env.get('HEROSMS_API_KEY') ?? '').trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').replace(/^(apikey|bearer)\s+/i, '').trim();
+  return k;
+}
+
 /** Calls the HeroSMS v1 API. Never throws: status 0 means timeout or no connection. */
 async function hero(path: string, init: { method?: string; body?: unknown } = {}, timeoutMs = 15000): Promise<FsRes> {
-  const key = Deno.env.get('HEROSMS_API_KEY');
+  const key = heroKey();
   if (!key) return { status: 0, text: 'HEROSMS_API_KEY is not set', json: null };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -731,7 +763,7 @@ async function hero(path: string, init: { method?: string; body?: unknown } = {}
 
 /** HeroSMS also speaks the old SMS-Activate protocol. Used only for the name lists and the balance. */
 async function heroLegacy(action: string, params: Record<string, string> = {}, timeoutMs = 15000): Promise<FsRes> {
-  const key = Deno.env.get('HEROSMS_API_KEY');
+  const key = heroKey();
   if (!key) return { status: 0, text: 'HEROSMS_API_KEY is not set', json: null };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -813,10 +845,57 @@ async function allRows(table: string, select: string, filter: (q: any) => any): 
   return out;
 }
 
+// --- automatic dollar rate (free sources, kept safe) ---
+async function fetchMarketRate(): Promise<{ rate: number; source: string } | null> {
+  const sources: Array<[string, string, (j: any) => number]> = [
+    ['CoinGecko (USDT to NGN)', 'https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=ngn', (j) => Number(j?.tether?.ngn)],
+    ['open.er-api.com (USD to NGN)', 'https://open.er-api.com/v6/latest/USD', (j) => Number(j?.rates?.NGN)],
+  ];
+  for (const [name, url, pick] of sources) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { Accept: 'application/json' } });
+      if (!r.ok) continue;
+      const rate = pick(await r.json());
+      if (Number.isFinite(rate) && rate > 100 && rate < 20000) return { rate, source: name };
+    } catch { /* try the next source */ }
+  }
+  return null;
+}
+
+/** Keeps hero_rate_naira up to date when the mode is "auto". The last good rate stays if every source fails. */
+async function refreshHeroRate(force = false): Promise<Record<string, unknown>> {
+  const { data: st } = await admin.from('app_settings')
+    .select('hero_rate_mode, hero_rate_margin_percent, hero_rate_market, hero_rate_naira, hero_rate_updated_at').eq('id', 1).single();
+  if (!st || st.hero_rate_mode !== 'auto') return { skipped: 'manual' };
+  const now = Date.now();
+  const fresh = st.hero_rate_updated_at && Number(st.hero_rate_naira) > 0 && now - new Date(st.hero_rate_updated_at).getTime() < 3 * 3600 * 1000;
+  if (!force) {
+    if (fresh) return { skipped: 'recent' };
+    // only one visitor/timer tries at a time, and a failing source is not hammered
+    const cutoff = new Date(now - 10 * 60 * 1000).toISOString();
+    const { data: got } = await admin.from('app_settings').update({ hero_rate_checked_at: new Date().toISOString() })
+      .eq('id', 1).or(`hero_rate_checked_at.is.null,hero_rate_checked_at.lt.${cutoff}`).select('id');
+    if (!got || got.length === 0) return { skipped: 'busy' };
+  } else {
+    await patchSettings({ hero_rate_checked_at: new Date().toISOString() });
+  }
+  const m = await fetchMarketRate();
+  if (!m) return { error: 'Could not read the dollar rate from the free sources. The last rate stays in use.' };
+  const last = Number(st.hero_rate_market) || 0;
+  if (!force && last > 0 && Math.abs(m.rate - last) / last > 0.1) {
+    return { error: `The market rate jumped from ${last} to ${m.rate}. It was not applied. Press "Check the rate now" if it is right.`, held: m.rate };
+  }
+  const margin = Number(st.hero_rate_margin_percent) || 0;
+  const used = Math.round(m.rate * (1 + margin / 100) * 100) / 100;
+  await patchSettings({ hero_rate_naira: used, hero_rate_market: m.rate, hero_rate_source: m.source, hero_rate_updated_at: new Date().toISOString() });
+  return { market: m.rate, used, source: m.source };
+}
+
 // --- catalogue sync: one call for every app and country, prices converted to the shared unit ---
 async function heroSyncCatalog() {
-  if (!Deno.env.get('HEROSMS_API_KEY')) throw new Error('HEROSMS_API_KEY is not set');
+  if (!heroKey()) throw new Error('HEROSMS_API_KEY is not set');
   const started = new Date().toISOString();
+  try { await refreshHeroRate(); } catch (e) { console.error('hero rate', e); }
   const { data: st } = await admin.from('app_settings').select('sms_rate_naira, hero_rate_naira').eq('id', 1).single();
   const heroRate = Number(st?.hero_rate_naira) || 0;
   // prices in sms_offers are in "units" that the store multiplies by sms_rate_naira. Dividing by it here
@@ -887,7 +966,7 @@ async function heroSyncCatalog() {
 }
 
 async function runHeroAutoSync(minMinutes: number) {
-  if (!Deno.env.get('HEROSMS_API_KEY')) return { skipped: 'no key' };
+  if (!heroKey()) return { skipped: 'no key' };
   const cutoff = new Date(Date.now() - minMinutes * 60 * 1000).toISOString();
   const { data: got } = await admin.from('app_settings').update({ hero_last_sync_at: new Date().toISOString() })
     .eq('id', 1).or(`hero_last_sync_at.is.null,hero_last_sync_at.lt.${cutoff}`).select('id');
@@ -915,13 +994,9 @@ async function heroPurchase(order: any, country: string, service: string) {
   const { error: me } = await admin.from('orders').update({ sms_provider: 'hero', hero_country: String(cid), hero_service: code }).eq('id', order.id);
   if (me) { await smsRefund(order, 'sms_not_ready', errText(me)); return; }
 
-  const { data: offer } = await admin.from('sms_offers').select('usd_price').eq('country', country).eq('service', service).maybeSingle();
-  const usd = Number(offer?.usd_price) || 0;
   const body: Record<string, unknown> = {
     service: code, country: cid, amount: 1, verificationType: 'sms', resellerUserId: String(order.user_id).slice(0, 36),
   };
-  if (usd > 0) { body.maxPrice = Math.ceil(usd * HERO_SELL_MARGIN * 10000) / 10000; body.fixedPrice = false; }
-
   let r = await hero('/activations', { method: 'POST', body }, 25000);
   if (r.status === 429) { await sleep(1000); r = await hero('/activations', { method: 'POST', body }, 25000); }
   const a = Array.isArray(r.json?.data) ? r.json.data[0] : r.json?.data;
@@ -1057,7 +1132,7 @@ async function heroAdvanceOne(order: any, ctx: HeroCtx, opts: { cancel?: boolean
   if (opts.cancel || expired) {
     const x = await hero(`/activations/${id}`, { method: 'DELETE' });
     if (x.status === 204 || x.status === 200) {
-      await smsRefund(order, opts.cancel ? 'sms_cancelled' : 'sms_timeout', opts.cancel ? 'Cancelled by the customer' : 'No SMS arrived in time', opts.cancel ? 'refunded' : 'failed');
+      await smsRefund(order, opts.cancel ? 'sms_cancelled' : 'sms_timeout', opts.cancel ? 'Cancelled by admin' : 'No SMS arrived in time', opts.cancel ? 'refunded' : 'failed');
       return { cancelled: true };
     }
     // refused: a code may have just arrived, or it is too early to cancel
@@ -1088,7 +1163,7 @@ async function heroPollAll(): Promise<number> {
 
 /** Runs the shared poll at most once per `minMs`, whoever asks. Everyone else just reads the saved result. */
 async function heroPollThrottled(minMs = 1500): Promise<number> {
-  if (!Deno.env.get('HEROSMS_API_KEY')) return 0;
+  if (!heroKey()) return 0;
   const cutoff = new Date(Date.now() - minMs).toISOString();
   const lockUntil = new Date(Date.now() + 25000).toISOString(); // a crashed poll frees itself after 25s
   const { data: got } = await admin.from('app_settings').update({ hero_last_poll: lockUntil })
@@ -1124,6 +1199,14 @@ Deno.serve(async (req) => {
       return json({ ok: true, sync, heroSync, swept });
     }
 
+    // HeroSMS tells us a code has arrived (called by the hero-webhook function). We never trust the message itself:
+    // we just ask HeroSMS right away, and it answers with the real codes.
+    if (body.action === 'hero_webhook') {
+      const { data: cfg } = await admin.from('cron_config').select('secret').eq('id', 1).maybeSingle();
+      if (!cfg?.secret || req.headers.get('x-cron-key') !== cfg.secret) return fail('unauthorized', 'Bad key.');
+      return json({ ok: true, checked: await heroPollThrottled(0) });
+    }
+
     // any visitor opening the site gives the sync a nudge (it only runs when 10 minutes have passed)
     if (body.action === 'maybe_sync') {
       await refreshBalanceIfStale(120);
@@ -1139,7 +1222,7 @@ Deno.serve(async (req) => {
     if (!profile || profile.is_suspended) return fail('suspended', 'This account is unavailable. Contact support.');
 
     const action = String(body.action ?? '');
-    const adminOnly = ['sync_products', 'resolve_order', 'wallet_adjust', 'set_suspended', 'check_upstream', 'add_stock', 'clear_stock', 'list_stock', 'remove_stock_item', 'add_stock_file', 'order_note', 'testlab_overdue', 'get_shared', 'set_shared_text', 'add_shared_file', 'remove_shared_file', 'sms_sweep', 'cron_register', 'hero_sync', 'hero_profile'];
+    const adminOnly = ['sync_products', 'resolve_order', 'wallet_adjust', 'set_suspended', 'check_upstream', 'add_stock', 'clear_stock', 'list_stock', 'remove_stock_item', 'add_stock_file', 'order_note', 'testlab_overdue', 'get_shared', 'set_shared_text', 'add_shared_file', 'remove_shared_file', 'sms_sweep', 'sms_cancel', 'cron_register', 'hero_sync', 'hero_profile', 'hero_rate_refresh', 'hero_webhook_info', 'price_offers', 'price_rule_set', 'price_rules_list', 'price_bulk', 'analytics'];
     if (adminOnly.includes(action) && profile.role !== 'admin') return fail('forbidden', 'Admins only.');
 
     switch (action) {
@@ -1311,6 +1394,16 @@ Deno.serve(async (req) => {
         return await smsStateResponse(o.id, extra);
       }
 
+      case 'sms_cancel_own': { // the customer cancels a number that has not received a code; allowed only after the waiting time
+        const o = await smsOrderForUser(profile, String(body.order_id ?? ''));
+        if (!o || o.user_id !== profile.id) return fail('not_found');
+        if (o.status !== 'processing') return await smsStateResponse(o.id);
+        const waited = Date.now() - new Date(o.created_at).getTime();
+        if (waited < SMS_CANCEL_AFTER_MS) return fail('too_early', 'You can cancel after the 2 minute countdown.');
+        const extra = await heroCancel(o); // if a code arrived in the meantime, the code is delivered instead and nothing is refunded
+        return await smsStateResponse(o.id, extra);
+      }
+
       case 'sms_finish': { // the customer is done with the number: tell HeroSMS and stop listening
         const o = await smsOrderForUser(profile, String(body.order_id ?? ''));
         if (!o) return fail('not_found');
@@ -1333,6 +1426,77 @@ Deno.serve(async (req) => {
         const m = r.text.match(/ACCESS_BALANCE:\s*([0-9.]+)/);
         if (m) return json({ ok: true, balance: Number(m[1]) });
         return fail('hero_error', r.status === 0 ? r.text : `HeroSMS answered ${r.status}: ${r.text.slice(0, 120)}`);
+      }
+
+      case 'hero_rate_refresh': {
+        const r = await refreshHeroRate(true);
+        if ('error' in r) return fail('rate_failed', String(r.error));
+        if ('skipped' in r) return fail('rate_manual', 'The rate is set to manual. Switch it to automatic first.');
+        // new rate: reprice the catalogue straight away
+        try { await heroSyncCatalog(); } catch (e) { console.error('hero sync after rate', e); }
+        return json({ ok: true, ...r });
+      }
+
+      case 'hero_webhook_info': {
+        const { data: cfg } = await admin.from('cron_config').select('secret').eq('id', 1).maybeSingle();
+        if (!cfg?.secret) return fail('not_ready', 'The timer is not registered yet, so there is no secret key for the webhook.');
+        return json({ ok: true, url: `${Deno.env.get('SUPABASE_URL')}/functions/v1/hero-webhook?k=${cfg.secret}` });
+      }
+
+      case 'price_offers': {
+        const { data, error } = await admin.rpc('admin_sms_offers', {
+          p_service: String(body.service ?? '').slice(0, 60), p_country: String(body.country ?? '').slice(0, 60),
+          p_only_on: !!body.only_on, p_limit: Math.min(Number(body.limit) || 50, 200), p_offset: Math.max(Number(body.offset) || 0, 0),
+        });
+        if (error) return fail('server_error', errText(error));
+        return json({ ok: true, ...data });
+      }
+
+      case 'price_rules_list': {
+        const { data, error } = await admin.from('sms_price_rules').select('*').neq('kind', 'pair').order('kind').order('id');
+        if (error) return fail('server_error', errText(error));
+        const { count } = await admin.from('sms_price_rules').select('*', { count: 'exact', head: true }).eq('kind', 'pair');
+        const { data: names } = await admin.from('sms_services').select('slug, name').in('slug', (data ?? []).map((x: any) => x.service).filter(Boolean));
+        const { data: cn } = await admin.from('sms_countries').select('slug, name').in('slug', (data ?? []).map((x: any) => x.country).filter(Boolean));
+        const sn = new Map((names ?? []).map((x: any) => [x.slug, x.name]));
+        const cm = new Map((cn ?? []).map((x: any) => [x.slug, x.name]));
+        return json({ ok: true, pairs: count ?? 0, rules: (data ?? []).map((x: any) => ({ ...x, service_name: sn.get(x.service) ?? null, country_name: cm.get(x.country) ?? null })) });
+      }
+
+      case 'price_rule_set': {
+        const num = (v: unknown) => (v === null || v === undefined || String(v).trim() === '' ? null : Number(v));
+        const kind = String(body.kind ?? '');
+        const markup = num(body.markup_percent), fixed = num(body.fixed_naira), min = num(body.min_cost), max = num(body.max_cost);
+        if (![markup, fixed, min, max].every((v) => v === null || Number.isFinite(v))) return fail('bad_request', 'Please enter numbers only.');
+        if (kind === 'band' && (min === null || max === null || max <= min)) return fail('bad_request', 'A cost range needs a start and a larger end.');
+        const { error } = await admin.rpc('admin_sms_rule_set', {
+          p_kind: kind, p_service: body.service ? String(body.service) : null, p_country: body.country ? String(body.country) : null,
+          p_min: min, p_max: max, p_markup: markup, p_fixed: fixed,
+        });
+        if (error) return fail('bad_request', error.message.includes('bad_') ? 'That value is not allowed.' : errText(error));
+        await log(profile.id, 'admin.price_rule', { kind, service: body.service, country: body.country, markup, fixed });
+        return json({ ok: true });
+      }
+
+      case 'price_bulk': {
+        const num = (v: unknown) => (v === null || v === undefined || String(v).trim() === '' ? null : Number(v));
+        const markup = num(body.markup_percent), min = num(body.min_cost), max = num(body.max_cost);
+        if (![markup, min, max].every((v) => v === null || Number.isFinite(v))) return fail('bad_request', 'Please enter numbers only.');
+        const service = String(body.service ?? '').trim(), country = String(body.country ?? '').trim();
+        if (!service && !country && min === null && max === null) return fail('bad_request', 'Search for an app or a country first, or give a cost range.');
+        const { data, error } = await admin.rpc('admin_sms_bulk', { p_service: service, p_country: country, p_markup: markup, p_min_cost: min, p_max_cost: max });
+        if (error) return fail('bad_request', error.message.includes('bad_') ? 'That markup is not allowed.' : errText(error));
+        await log(profile.id, 'admin.price_bulk', { service, country, markup, min, max, changed: data });
+        return json({ ok: true, changed: data });
+      }
+
+      case 'analytics': { // profit and loss for any period (the numbers are worked out in the database)
+        const d = (v: unknown) => { if (!v) return null; const t = new Date(String(v)); return Number.isFinite(t.getTime()) ? t.toISOString() : null; };
+        const { data, error } = await admin.rpc('admin_analytics', {
+          p_from: d(body.from), p_to: d(body.to), p_tz: String(body.tz ?? 'Africa/Lagos').slice(0, 60), p_admin: !!body.include_admin,
+        });
+        if (error) return fail('server_error', errText(error));
+        return json({ ok: true, ...data });
       }
 
       case 'sms_sweep':

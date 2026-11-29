@@ -7,7 +7,7 @@ Reseller storefront + owner dashboard. Customers fund a wallet, buy, and the ser
 supabase/schema.sql                  database, wallet ledger, order functions, security rules
 supabase/functions/api               order engine, supplier sync, payments, admin actions
 supabase/functions/mock-supplier     fake supplier for safe testing
-supabase/functions/paystack-webhook  credits wallets after payment
+supabase/functions/bizwave-webhook  credits wallets after payment
 web/                                 React + Vite storefront and /admin dashboard
 ```
 
@@ -17,12 +17,12 @@ web/                                 React + Vite storefront and /admin dashboar
 2. **Database**: SQL Editor → New query → paste all of `supabase/schema.sql` → Run.
 3. **Auth**: Authentication → Providers → Email → turn OFF "Confirm email" while testing.
 4. **Edge functions**: Edge Functions → Deploy a new function → "Via editor". Create three functions with
-   these exact names and paste each `index.ts`: `api`, `mock-supplier`, `paystack-webhook`.
-   Turn OFF "Verify JWT" for `paystack-webhook` only.
+   these exact names and paste each `index.ts`: `api`, `mock-supplier`, `bizwave-webhook`.
+   Turn OFF "Verify JWT" for `bizwave-webhook` only.
 5. **Secrets**: Edge Functions → Secrets. Add:
    - `KEYS_ENCRYPTION_SECRET` = a long random string (32+ characters). Never change it after orders exist.
    - `SITE_URL` = your site address, e.g. `https://pabs-media.vercel.app`
-   - later: `PAYSTACK_SECRET_KEY`, `UPSTREAM_BASE_URL` = `https://sameehasocialhub.com/api/v1`, `UPSTREAM_API_KEY`
+   - later: `BIZWAVE_API_KEY`, `BIZWAVE_SECRET_KEY`, `UPSTREAM_BASE_URL` = `https://sameehasocialhub.com/api/v1`, `UPSTREAM_API_KEY`
 6. **Frontend**: in `web/` copy `.env.example` to `.env`, fill in the project URL and anon key
    (Project Settings → API), then `npm install` and `npm run dev`. Deploy to Vercel with the same two variables.
 7. **Make yourself owner**: sign up on the site, then in the SQL Editor run
@@ -42,7 +42,7 @@ Dashboard → **Test lab**. Supplier mode starts on Mock.
 1. All Test lab scenarios behave as described.
 2. Add `UPSTREAM_API_KEY` and `UPSTREAM_BASE_URL`, fund your wallet on the supplier site.
 3. Test lab → *Use live*, sync, then make **one** small real purchase.
-4. Add Paystack keys, set the webhook URL (see `paystack-webhook/index.ts`), test a small funding.
+4. Add Bizwave keys, set the webhook URL (see `bizwave-webhook/index.ts`), test a small funding.
 5. Set the support WhatsApp number and markup in Settings.
 
 ## Things to know
@@ -52,7 +52,7 @@ Dashboard → **Test lab**. Supplier mode starts on Mock.
 - Only one supplier purchase runs at a time. If the supplier times out, the system compares the supplier wallet balance before and after: unchanged means automatic refund, reduced means "Needs review" for you to settle from the supplier's order history. This assumes you are not buying on the supplier site by hand at the same moment.
 - New synced products stay hidden until you switch them on.
 - Not built yet: email/SMS notifications, a second supplier, scheduled automatic catalogue sync (run Sync from the dashboard, or add a Supabase cron later).
-- Check that reselling these account types is allowed by Paystack, your hosting, and the platforms involved before taking real payments.
+- Check that reselling these account types is allowed by Bizwave, your hosting, and the platforms involved before taking real payments.
 
 ## HeroSMS virtual numbers (added)
 
@@ -77,3 +77,6 @@ Prices: HeroSMS dollar price x your naira rate x your markup %, rounded to the n
    `supabase functions deploy hero-webhook --no-verify-jwt`
 3. Admin → Virtual numbers: choose the automatic dollar rate (set the margin), press "Save and refresh prices", then use section 4 to set rules and prices.
 4. Paste the webhook address (shown in Admin → Virtual numbers) into HeroSMS if your account has a webhook/callback field. The site works without it.
+
+## Profit and analytics
+Run `supabase/analytics.sql` once in the SQL Editor, redeploy the `api` function, then open Admin → Analytics.

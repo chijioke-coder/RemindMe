@@ -13,7 +13,7 @@ export default function Support() {
       </div>
       <div className="panel stack-s">
         <h2>Common questions</h2>
-        <p><b>My payment is not showing.</b> Open Wallet and wait a minute. Payments are credited automatically once Paystack confirms them.</p>
+        <p><b>My payment is not showing.</b> Open Wallet and wait a minute. Payments are credited automatically once the payment is confirmed.</p>
         <p><b>My order failed.</b> You are refunded to your wallet automatically. Nothing is lost.</p>
         <p><b>Where are my details?</b> Open Orders and tap View details on the completed order.</p>
       </div>

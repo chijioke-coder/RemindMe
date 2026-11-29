@@ -21,7 +21,7 @@ export default function Wallet() {
     setEntries((data ?? []) as Entry[]);
   }, [session]);
 
-  // returning from Paystack: confirm the payment
+  // returning from the payment page: confirm the payment
   useEffect(() => {
     const ref = params.get('reference') || params.get('trxref');
     if (!ref) { void loadEntries(); return; }
@@ -50,10 +50,10 @@ export default function Wallet() {
     void loadEntries();
   }, [balanceKobo, loadEntries]);
 
-  async function fund(channel?: string) {
+  async function fund() {
     setBusy(true);
     setMsg(null);
-    const r = await callApi<{ url: string }>('topup_init', { amount_naira: Number(amount), channel });
+    const r = await callApi<{ url: string }>('topup_init', { amount_naira: Number(amount) });
     setBusy(false);
     if (r.ok) window.location.href = r.url;
     else setMsg({ kind: 'bad', text: r.detail || 'Could not start the payment.' });
@@ -76,9 +76,8 @@ export default function Wallet() {
         </div>
         <label className="f"><span>Amount in naira</span><input className="in" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} /></label>
         {msg && <div className={`notice ${msg.kind}`}>{msg.text}</div>}
-        <button className="btn block" disabled={busy || Number(amount) < 500} onClick={() => fund('bank_transfer')}>{busy ? 'Opening payment…' : `Pay ${naira(Number(amount || 0) * 100)} by bank transfer`}</button>
-        <button className="btn ghost block" disabled={busy || Number(amount) < 500} onClick={() => fund()}>Pay with card or other options</button>
-        <p className="muted small">Minimum ₦500. With bank transfer you get a one-time account number to send to from any bank app. Your wallet is credited as soon as Paystack confirms the payment.</p>
+        <button className="btn block" disabled={busy || Number(amount) < 500} onClick={() => fund()}>{busy ? 'Opening payment…' : `Pay ${naira(Number(amount || 0) * 100)}`}</button>
+        <p className="muted small">Minimum ₦500. You will pick how to pay on the next page (bank transfer or card). Your wallet is credited as soon as the payment is confirmed.</p>
       </div>
 
       <div className="panel flat">
