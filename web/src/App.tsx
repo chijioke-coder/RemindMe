@@ -25,6 +25,8 @@ import AdminActivity from './admin/AdminActivity';
 import AdminSettings from './admin/AdminSettings';
 import TestLab from './admin/TestLab';
 import AdminReferrals from './admin/AdminReferrals';
+import AdminDeposits from './admin/AdminDeposits';
+import BankDeposit from './pages/BankDeposit';
 
 export default function App() {
   if (!configured) {
