@@ -1,0 +1,27 @@
+PaBs Media: 3 small edits (do NOT replace these files, just add the lines)
+
+=== 1. web/src/App.tsx ===
+a) near the other imports at the top, add:
+import AdminDeposits from './admin/AdminDeposits';
+import BankDeposit from './pages/BankDeposit';
+
+b) inside <Routes>, next to the line  <Route path="orders" ... />  add:
+<Route path="deposit/:id" element={<RequireAuth><BankDeposit /></RequireAuth>} />
+
+c) inside the admin routes, next to  <Route path="orders" element={<AdminOrders />} />  add:
+<Route path="deposits" element={<AdminDeposits />} />
+
+=== 2. web/src/admin/AdminLayout.tsx ===
+In the list of tabs, add this line before the Orders tab:
+  ['/admin/deposits', 'Deposits', false],
+
+=== 3. web/src/styles.css ===
+Paste this at the very bottom of the file:
+
+/* bank transfer deposits */
+.acct { border: 1.5px solid var(--line); border-radius: 14px; padding: 14px; background: var(--mist); }
+.acct-amt { font-size: 2rem; font-weight: 800; color: var(--teal-d); margin-bottom: 8px; }
+.acct-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--line); }
+.acct-num { font-size: 1.25rem; letter-spacing: .04em; }
+.support-lines { display: grid; gap: 8px; }
+.support-lines .btn { justify-content: center; }

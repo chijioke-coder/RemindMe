@@ -583,6 +583,8 @@ function bizwave() {
 }
 
 async function topupInit(profile: any, body: any) {
+  const { data: st } = await admin.from('app_settings').select('gateway_enabled').eq('id', 1).single();
+  if (st && st.gateway_enabled === false) return fail('gateway_muted', 'Card and gateway payments are paused right now. Please pay by bank transfer.');
   const bw = bizwave();
   if (!bw) return fail('payments_not_configured', 'Online payments are not set up yet.');
   const naira = Math.round(Number(body.amount_naira));
@@ -637,6 +639,105 @@ async function topupVerify(profile: any, body: any) {
     console.error('bizwave verify', errText(e));
   }
   return json({ ok: true, credited: false, pending: true });
+}
+
+// ---------- wallet funding by normal bank transfer (the owner approves) ----------
+const DEPOSIT_COLS = 'id, amount_kobo, bank, account_number, account_name, reference, status, created_at, paid_at';
+
+async function topupMethods() {
+  const { data: st } = await admin.from('app_settings').select('gateway_enabled, bank_transfer_enabled').eq('id', 1).single();
+  const { count } = await admin.from('manual_bank_accounts').select('id', { count: 'exact', head: true }).eq('is_active', true);
+  return json({ ok: true, gateway: st?.gateway_enabled !== false && !!bizwave(), bank: st?.bank_transfer_enabled !== false && (count ?? 0) > 0 });
+}
+
+async function bankDepositInit(profile: any, body: any) {
+  const { data: st } = await admin.from('app_settings').select('bank_transfer_enabled').eq('id', 1).single();
+  if (st && st.bank_transfer_enabled === false) return fail('bank_muted', 'Bank transfer funding is paused right now. Please try again later.');
+  const naira = Math.round(Number(body.amount_naira));
+  if (!(naira >= 500) || naira > 5000000) return fail('bad_amount', 'Enter an amount from ₦500 to ₦5,000,000.');
+  const { data, error } = await admin.rpc('create_manual_deposit', { p_user: profile.id, p_amount: naira * 100 });
+  if (error) {
+    if (error.message.includes('too_many_open')) return fail('too_many_open', 'You already have 3 unfinished deposits. Finish or cancel one first.');
+    if (error.message.includes('no_account')) return fail('bank_muted', 'Bank transfer funding is not available right now.');
+    return fail('server_error', 'Could not start the deposit. Try again.');
+  }
+  await log(profile.id, 'deposit.started', { deposit: data.id, amount_kobo: data.amount_kobo, bank: data.bank });
+  return json({ ok: true, deposit: pickDeposit(data) });
+}
+
+const pickDeposit = (d: any) => Object.fromEntries(DEPOSIT_COLS.split(', ').map((k) => [k, d[k] ?? null]));
+
+async function ownDeposit(profile: any, id: unknown) {
+  const { data } = await admin.from('manual_deposits').select(DEPOSIT_COLS + ', user_id').eq('id', String(id ?? '')).maybeSingle();
+  return data && data.user_id === profile.id ? data : null;
+}
+
+async function bankDepositGet(profile: any, body: any) {
+  const d = await ownDeposit(profile, body.id);
+  if (!d) return fail('not_found', 'Deposit not found.');
+  return json({ ok: true, deposit: pickDeposit(d) });
+}
+
+async function bankDepositPaid(profile: any, body: any) {
+  const d = await ownDeposit(profile, body.id);
+  if (!d) return fail('not_found', 'Deposit not found.');
+  if (d.status === 'awaiting') {
+    await admin.from('manual_deposits').update({ status: 'processing', paid_at: new Date().toISOString() }).eq('id', d.id).eq('status', 'awaiting');
+    await log(profile.id, 'deposit.marked_paid', { deposit: d.id, amount_kobo: d.amount_kobo, reference: d.reference });
+  }
+  const again = await ownDeposit(profile, body.id);
+  return json({ ok: true, deposit: pickDeposit(again) });
+}
+
+async function bankDepositCancel(profile: any, body: any) {
+  const d = await ownDeposit(profile, body.id);
+  if (!d) return fail('not_found', 'Deposit not found.');
+  if (d.status !== 'awaiting') return fail('cannot_cancel', 'This deposit is already being processed. Contact support.');
+  await admin.from('manual_deposits').update({ status: 'cancelled' }).eq('id', d.id).eq('status', 'awaiting');
+  return json({ ok: true });
+}
+
+async function bankDepositsMine(profile: any) {
+  const { data } = await admin.from('manual_deposits').select(DEPOSIT_COLS).eq('user_id', profile.id)
+    .in('status', ['awaiting', 'processing']).order('created_at', { ascending: false }).limit(10);
+  return json({ ok: true, deposits: data ?? [] });
+}
+
+// owner side
+async function depositsList() {
+  const { data: rows } = await admin.from('manual_deposits').select(DEPOSIT_COLS + ', user_id')
+    .order('created_at', { ascending: false }).limit(200);
+  const ids = [...new Set((rows ?? []).map((r: any) => r.user_id))];
+  const { data: people } = ids.length ? await admin.from('profiles').select('id, email, full_name').in('id', ids) : { data: [] as any[] };
+  const who = new Map<string, any>((people ?? []).map((p: any) => [p.id, p]));
+  const deposits = (rows ?? []).map((r: any) => ({ ...r, email: who.get(r.user_id)?.email ?? '', name: who.get(r.user_id)?.full_name ?? '' }));
+  const { data: st } = await admin.from('app_settings').select('gateway_enabled, bank_transfer_enabled').eq('id', 1).single();
+  const { data: accounts } = await admin.from('manual_bank_accounts').select('id, bank, account_number, account_name, is_active').order('id');
+  return json({ ok: true, deposits, accounts: accounts ?? [], gateway: st?.gateway_enabled !== false, bank: st?.bank_transfer_enabled !== false, gateway_configured: !!bizwave() });
+}
+
+async function depositDecide(profile: any, body: any) {
+  const id = String(body.id ?? '');
+  if (body.approve) {
+    const amount = body.amount_naira === undefined || body.amount_naira === null || body.amount_naira === '' ? null : toKobo(body.amount_naira);
+    if (amount !== null && !(amount >= 50000 && amount <= 500000000)) return fail('bad_amount', 'Enter an amount from ₦500 to ₦5,000,000.');
+    const { data, error } = await admin.rpc('approve_manual_deposit', { p_id: id, p_admin: profile.id, p_amount: amount });
+    if (error) return fail('server_error', error.message.includes('not_found') ? 'Deposit not found.' : error.message);
+    return json({ ok: true, credited: data === true });
+  }
+  const { data, error } = await admin.rpc('reject_manual_deposit', { p_id: id, p_admin: profile.id });
+  if (error) return fail('server_error', error.message);
+  return json({ ok: true, rejected: data === true });
+}
+
+async function paymentToggle(profile: any, body: any) {
+  const on = !!body.on;
+  if (body.which === 'gateway') await patchSettings({ gateway_enabled: on });
+  else if (body.which === 'bank') await patchSettings({ bank_transfer_enabled: on });
+  else if (body.which === 'account') await admin.from('manual_bank_accounts').update({ is_active: on }).eq('id', Number(body.id));
+  else return fail('bad_request');
+  await log(profile.id, 'payments.toggle', { which: body.which, id: body.id ?? null, on });
+  return json({ ok: true });
 }
 
 // ---------- virtual numbers: shared pieces ----------
@@ -1222,7 +1323,7 @@ Deno.serve(async (req) => {
     if (!profile || profile.is_suspended) return fail('suspended', 'This account is unavailable. Contact support.');
 
     const action = String(body.action ?? '');
-    const adminOnly = ['sync_products', 'resolve_order', 'wallet_adjust', 'set_suspended', 'check_upstream', 'add_stock', 'clear_stock', 'list_stock', 'remove_stock_item', 'add_stock_file', 'order_note', 'testlab_overdue', 'get_shared', 'set_shared_text', 'add_shared_file', 'remove_shared_file', 'sms_sweep', 'sms_cancel', 'cron_register', 'hero_sync', 'hero_profile', 'hero_rate_refresh', 'hero_webhook_info', 'price_offers', 'price_rule_set', 'price_rules_list', 'price_bulk', 'analytics'];
+    const adminOnly = ['sync_products', 'resolve_order', 'wallet_adjust', 'set_suspended', 'check_upstream', 'add_stock', 'clear_stock', 'list_stock', 'remove_stock_item', 'add_stock_file', 'order_note', 'testlab_overdue', 'get_shared', 'set_shared_text', 'add_shared_file', 'remove_shared_file', 'sms_sweep', 'sms_cancel', 'cron_register', 'hero_sync', 'hero_profile', 'hero_rate_refresh', 'hero_webhook_info', 'price_offers', 'price_rule_set', 'price_rules_list', 'price_bulk', 'analytics', 'deposits_list', 'deposit_decide', 'payment_toggle'];
     if (adminOnly.includes(action) && profile.role !== 'admin') return fail('forbidden', 'Admins only.');
 
     switch (action) {
@@ -1247,6 +1348,15 @@ Deno.serve(async (req) => {
 
       case 'topup_init': return await topupInit(profile, body);
       case 'topup_verify': return await topupVerify(profile, body);
+      case 'topup_methods': return await topupMethods();
+      case 'bank_deposit_init': return await bankDepositInit(profile, body);
+      case 'bank_deposit_get': return await bankDepositGet(profile, body);
+      case 'bank_deposit_paid': return await bankDepositPaid(profile, body);
+      case 'bank_deposit_cancel': return await bankDepositCancel(profile, body);
+      case 'bank_deposits_mine': return await bankDepositsMine(profile);
+      case 'deposits_list': return await depositsList();
+      case 'deposit_decide': return await depositDecide(profile, body);
+      case 'payment_toggle': return await paymentToggle(profile, body);
 
       case 'sync_products': {
         try {

@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { callApi, supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { dateTime, naira } from '../lib/format';
+import SupportLines from '../components/SupportLines';
 
 type Entry = { id: number; kind: string; amount_kobo: number; balance_after_kobo: number; note: string | null; created_at: string };
 
 export default function Wallet() {
   const { session, balanceKobo, refresh } = useAuth();
+  const nav = useNavigate();
+  const [methods, setMethods] = useState<{ gateway: boolean; bank: boolean } | null>(null);
+  const [open, setOpen] = useState<{ id: string; amount_kobo: number; bank: string; status: string; reference: string }[]>([]);
   const [params, setParams] = useSearchParams();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [amount, setAmount] = useState('2000');
@@ -20,6 +24,15 @@ export default function Wallet() {
       .order('created_at', { ascending: false }).limit(30);
     setEntries((data ?? []) as Entry[]);
   }, [session]);
+
+  useEffect(() => {
+    (async () => {
+      const m = await callApi<{ gateway: boolean; bank: boolean }>('topup_methods');
+      if (m.ok) setMethods({ gateway: m.gateway, bank: m.bank });
+      const o = await callApi<{ deposits: any[] }>('bank_deposits_mine');
+      if (o.ok) setOpen(o.deposits);
+    })();
+  }, []);
 
   // returning from the payment page: confirm the payment
   useEffect(() => {
@@ -59,6 +72,19 @@ export default function Wallet() {
     else setMsg({ kind: 'bad', text: r.detail || 'Could not start the payment.' });
   }
 
+  async function fundByBank() {
+    setBusy(true);
+    setMsg(null);
+    const r = await callApi<{ deposit: { id: string } }>('bank_deposit_init', { amount_naira: Number(amount) });
+    setBusy(false);
+    if (r.ok) nav(`/deposit/${r.deposit.id}`);
+    else setMsg({ kind: 'bad', text: r.detail || 'Could not start the deposit.' });
+  }
+
+  const gatewayOn = methods?.gateway ?? true;
+  const bankOn = methods?.bank ?? false;
+  const none = methods !== null && !methods.gateway && !methods.bank;
+
   return (
     <>
       <div className="panel stack">
@@ -76,8 +102,34 @@ export default function Wallet() {
         </div>
         <label className="f"><span>Amount in naira</span><input className="in" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} /></label>
         {msg && <div className={`notice ${msg.kind}`}>{msg.text}</div>}
-        <button className="btn block" disabled={busy || Number(amount) < 500} onClick={() => fund()}>{busy ? 'Opening payment…' : `Pay ${naira(Number(amount || 0) * 100)}`}</button>
-        <p className="muted small">Minimum ₦500. You will pick how to pay on the next page (bank transfer or card). Your wallet is credited as soon as the payment is confirmed.</p>
+        {methods && !methods.gateway && methods.bank && (
+          <div className="notice warn">Our main payment gateway has a problem right now, so for the moment you pay by normal bank transfer to one of our accounts. It will be restored as soon as possible.</div>
+        )}
+        {none && (
+          <>
+            <div className="notice warn">Funding is paused for a short while. Please check back soon, or contact support.</div>
+            <SupportLines />
+          </>
+        )}
+        {gatewayOn && !none && (
+          <button className="btn block" disabled={busy || Number(amount) < 500} onClick={() => fund()}>{busy ? 'Opening payment…' : `Pay ${naira(Number(amount || 0) * 100)}`}</button>
+        )}
+        {bankOn && (
+          <button className={`btn block ${methods?.gateway ? 'ghost' : ''}`} disabled={busy || Number(amount) < 500} onClick={fundByBank}>
+            {busy ? 'Please wait…' : `Pay ${naira(Number(amount || 0) * 100)} by bank transfer`}
+          </button>
+        )}
+        {!none && <p className="muted small">Minimum ₦500. Your wallet is credited as soon as the payment is confirmed.</p>}
+        {open.length > 0 && (
+          <div className="stack-s">
+            <div className="muted small">Unfinished deposits</div>
+            {open.map((o) => (
+              <Link key={o.id} className="btn ghost block" to={`/deposit/${o.id}`}>
+                {naira(o.amount_kobo)} · {o.reference} · {o.status === 'processing' ? 'being confirmed' : 'waiting for your transfer'}
+              </Link>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="panel flat">
