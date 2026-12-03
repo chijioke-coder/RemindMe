@@ -340,3 +340,10 @@ textarea.in { min-height: 90px; resize: vertical; }
 /* shop: small labels that tell people what kind of item it is */
 .kind { display: inline-block; margin-left: 4px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--mist); color: var(--ink-2); font-size: 0.7rem; font-weight: 700; vertical-align: middle; white-space: nowrap; }
 .kind.num { background: var(--teal-l); border-color: transparent; color: var(--teal-d); }
+/* bank transfer deposits */
+.acct { border: 1.5px solid var(--line); border-radius: 14px; padding: 14px; background: var(--mist); }
+.acct-amt { font-size: 2rem; font-weight: 800; color: var(--teal-d); margin-bottom: 8px; }
+.acct-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--line); }
+.acct-num { font-size: 1.25rem; letter-spacing: .04em; }
+.support-lines { display: grid; gap: 8px; }
+.support-lines .btn { justify-content: center; }
