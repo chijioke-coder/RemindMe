@@ -59,6 +59,7 @@ export default function App() {
         <Route path="admin" element={<RequireAdmin><AdminLayout /></RequireAdmin>}>
           <Route index element={<Overview />} />
           <Route path="analytics" element={<AdminAnalytics />} />
+          <Route path="deposits" element={<AdminDeposits />} />
           <Route path="products" element={<AdminProducts />} />
           <Route path="categories" element={<AdminCategories />} />
           <Route path="orders" element={<AdminOrders />} />
