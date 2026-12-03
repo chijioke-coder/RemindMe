@@ -51,6 +51,7 @@ export default function App() {
         <Route path="support" element={<Support />} />
         <Route path="account" element={<RequireAuth><Account /></RequireAuth>} />
         <Route path="wallet" element={<RequireAuth><Wallet /></RequireAuth>} />
+        <Route path="deposit/:id" element={<RequireAuth><BankDeposit /></RequireAuth>} />
         <Route path="orders" element={<RequireAuth><Orders /></RequireAuth>} />
         <Route path="orders/:id" element={<RequireAuth><OrderDetail /></RequireAuth>} />
         <Route path="numbers" element={<Numbers />} />
