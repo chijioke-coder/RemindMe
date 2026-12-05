@@ -84,6 +84,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
       {codeMsg && <div className={`notice ${codeMsg.kind} small`}>{codeMsg.text}</div>}
       {error && <div className="notice bad">{error}</div>}
       {info && <div className="notice good">{info}</div>}
+      {mode === 'login' && <p className="small" style={{ textAlign: 'right', marginTop: -6 }}><Link to="/forgot-password">Forgot your password?</Link></p>}
       <button className="btn block" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
       <p className="muted small">
         {mode === 'login' ? <>New here? <Link to="/signup" state={{ from }}>Create an account</Link></> : <>Already registered? <Link to="/login" state={{ from }}>Sign in</Link></>}
