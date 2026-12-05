@@ -50,6 +50,8 @@ export default function App() {
         <Route path="products" element={<Products />} />
         <Route path="login" element={<Auth mode="login" />} />
         <Route path="signup" element={<Auth mode="signup" />} />
+        <Route path="forgot-password" element={<ForgotPassword />} />
+        <Route path="reset-password" element={<ResetPassword />} />
         <Route path="support" element={<Support />} />
         <Route path="account" element={<RequireAuth><Account /></RequireAuth>} />
         <Route path="wallet" element={<RequireAuth><Wallet /></RequireAuth>} />
