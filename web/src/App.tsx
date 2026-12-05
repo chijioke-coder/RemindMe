@@ -1,3 +1,5 @@
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { configured } from './lib/supabase';
 import Favicon from './components/Favicon';
