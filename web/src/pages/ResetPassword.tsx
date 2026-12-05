@@ -37,16 +37,17 @@ export default function ResetPassword() {
     const { error } = await supabase.auth.updateUser({ password: pw });
     setBusy(false);
     if (error) return setError(/same|different/i.test(error.message) ? 'Please choose a password you have not used before.' : error.message);
+    await supabase.auth.signOut();   // do not stay signed in: the person signs in again with the new password
     setDone(true);
-    setTimeout(() => nav('/account', { replace: true }), 1800);
+    setTimeout(() => nav('/login', { replace: true }), 2500);
   }
 
   if (done) {
     return (
       <div className="panel auth stack">
         <h2>Password changed</h2>
-        <div className="notice good">Your password has been changed and you are signed in.</div>
-        <Link to="/account" className="btn">Continue</Link>
+        <div className="notice good">Your password has been changed. Please sign in with your new password.</div>
+        <Link to="/login" className="btn">Go to sign in</Link>
       </div>
     );
   }
