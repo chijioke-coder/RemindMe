@@ -1,7 +1,8 @@
+import { useEffect } from 'react';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
-import { Navigate, Route, Routes } from 'react-router-dom';
-import { configured } from './lib/supabase';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { configured, supabase } from './lib/supabase';
 import Favicon from './components/Favicon';
 import Layout from './components/Layout';
 import { RequireAdmin, RequireAuth } from './components/Guards';
@@ -30,6 +31,22 @@ import AdminReferrals from './admin/AdminReferrals';
 import AdminDeposits from './admin/AdminDeposits';
 import BankDeposit from './pages/BankDeposit';
 
+/** Safety net: if a password-reset link lands on any page (for example the home page), send the person to the new-password page. */
+function RecoveryRedirect() {
+  const nav = useNavigate();
+  useEffect(() => {
+    if (/type=recovery/.test(window.location.hash) && window.location.pathname !== '/reset-password') {
+      nav('/reset-password' + window.location.hash, { replace: true });
+    }
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY' && window.location.pathname !== '/reset-password') nav('/reset-password', { replace: true });
+    });
+    return () => data.subscription.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
+}
+
 export default function App() {
   if (!configured) {
     return (
@@ -44,6 +61,7 @@ export default function App() {
   return (
     <>
     <Favicon />
+    <RecoveryRedirect />
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<Home />} />
