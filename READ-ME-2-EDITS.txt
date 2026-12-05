@@ -1,0 +1,22 @@
+PaBs Media: forgot password. 2 new files + 2 small edits.
+
+NEW FILES (just copy them in):
+  web/src/pages/ForgotPassword.tsx
+  web/src/pages/ResetPassword.tsx
+
+EDIT 1: web/src/App.tsx  (do NOT replace the file)
+ a) With the other imports at the top, add:
+      import ForgotPassword from './pages/ForgotPassword';
+      import ResetPassword from './pages/ResetPassword';
+ b) Next to  <Route path="signup" ... />  add these two lines:
+      <Route path="forgot-password" element={<ForgotPassword />} />
+      <Route path="reset-password" element={<ResetPassword />} />
+
+EDIT 2: web/src/pages/Auth.tsx  (do NOT replace the file)
+ Find the line that has  {error && <div className="notice bad">{error}</div>}
+ and the line with {info && ...} under it. Right under those, ABOVE the big
+ "Sign in / Create account" button, add this line:
+      {mode === 'login' && <p className="small" style={{ textAlign: 'right', marginTop: -6 }}><Link to="/forgot-password">Forgot your password?</Link></p>}
+ If Auth.tsx does not already import Link, make sure the top has:
+      import { Link } from 'react-router-dom';
+ (it usually does already, together with other things like useNavigate).
